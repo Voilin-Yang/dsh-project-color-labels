@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>项目颜色标签</title>
+  <rect x="6" y="8" width="52" height="48" rx="10" fill="none" stroke="currentColor" stroke-width="3.2" opacity="0.55"/>
+  <rect x="12" y="16" width="34" height="7" rx="3.5" fill="#0d9488" opacity="0.85"/>
+  <rect x="20" y="28" width="34" height="7" rx="3.5" fill="#d97706" opacity="0.55"/>
+  <rect x="20" y="40" width="26" height="7" rx="3.5" fill="#d97706" opacity="0.35"/>
+</svg>

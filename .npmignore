@@ -1,0 +1,3 @@
+tests/
+*.bak*
+.DS_Store
