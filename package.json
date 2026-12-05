@@ -1,6 +1,6 @@
 {
   "name": "dsh-project-color-labels",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "DSH 项目颜色标签：给工作区项目打颜色标签，项目展开后项目行与它的全部对话行共用同一种底色。零依赖、零构建。",
   "type": "module",
   "main": "index.js",

@@ -24,11 +24,16 @@ Right-click a project → `Color label`; each entry carries its own dot, the che
 
 ![The Color label submenu in the context menu](docs/assets/context-menu.png)
 
+Custom color — palette, hex field, naming, and a live preview of the resulting rows:
+
+![The custom color dialog](docs/assets/color-dialog.png)
+
 ## Features
 
 - **Right-click to label** — right-click a project (or any conversation under it) → `Color label` → pick a color; each entry shows a matching color dot.
 - **Whole-group tinting** — the project row and all of its conversation rows (including the "expand N sessions" button) share one tint; the project row also gets a 2px solid left bar.
 - **8 colors**, each with a light-theme and a dark-theme solid value plus a tint alpha; switching theme re-computes immediately.
+- **Custom colors** — `Custom color…` opens a picker with the system palette, a hex field and a live preview of the real row styling; name it to save it as a reusable swatch. Identical hex values are deduplicated, so renaming never creates duplicates.
 - **Non-destructive** — the tint is applied as a `background-image` gradient, layered over the existing `background-color`, so selection and hover highlights still show through.
 - **Settings overview** — Settings → "Project color labels" lists every labeled project with per-row recolor / clear and a "Clear all".
 - **Cross-tab sync** via the `storage` event.
@@ -89,7 +94,9 @@ Verify: right-click a project in the sidebar → `Color label →` should appear
 | Label via a conversation | Right-click any conversation under it → `Color label` (applies to its project) |
 | Change color | Pick another color |
 | Remove color | `Color label → Clear color` (disabled when no color is set) |
-| Overview / bulk clear | Settings → "Project color labels" |
+| Custom color | `Color label → Custom color…` → pick / type `#RRGGBB` → name it → `Save and apply` |
+| Reuse a saved color | Click it in the menu (listed under the presets, current one marked `✓ `) |
+| Manage custom colors | Settings → "Project color labels" → "Custom colors": delete, or `New custom color…` |
 
 The active color is marked with a `✓ ` prefix (the host menu has no `checked` field).
 
@@ -98,8 +105,13 @@ The active color is marked with a `✓ ` prefix (the host menu has no `checked` 
 `localStorage['dsh.project-color-labels.v1']`:
 
 ```json
-{ "assignments": { "<workspaceId>": { "color": "teal", "title": "deepseek-harness", "at": 1764894000000 } } }
+{
+  "assignments": { "<workspaceId>": { "color": "teal", "title": "deepseek-harness", "at": 1764894000000 } },
+  "custom": [{ "id": "custom:mxaots9n1", "name": "Brand green", "hex": "#0d9488" }]
+}
 ```
+
+`color` is either a preset id or the id of an entry in `custom`.
 
 Nothing is written to workspaces, sessions, or the profile. Values are validated on read (color must exist in the palette, ids must be non-empty, entries must be objects); malformed data is dropped instead of breaking the UI.
 
@@ -125,6 +137,9 @@ window.__DSH_PROJECT_COLOR_LABELS__.list()
 window.__DSH_PROJECT_COLOR_LABELS__.resync()
 window.__DSH_PROJECT_COLOR_LABELS__.set('ws_xxx', 'violet')
 window.__DSH_PROJECT_COLOR_LABELS__.clearAll()
+window.__DSH_PROJECT_COLOR_LABELS__.custom()          // saved custom colors
+window.__DSH_PROJECT_COLOR_LABELS__.upsertCustom({ hex: '#0f766e', name: 'Deep teal' })
+window.__DSH_PROJECT_COLOR_LABELS__.openDialog('ws_xxx', 'demo')
 ```
 
 ## Uninstall

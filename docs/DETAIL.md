@@ -104,16 +104,36 @@ if (spec.kind === `keyed`) {
 
 ## 3. 状态与持久化
 
-- `localStorage['dsh.project-color-labels.v1'] = { assignments: { [workspaceId]: { color, title, at } } }`
-- 读取时逐个校验（颜色必须在调色板里、id 非空、值必须是对象），脏数据直接丢；
+- `localStorage['dsh.project-color-labels.v1'] = { assignments: { [workspaceId]: { color, title, at } }, custom: [{ id, name, hex }] }`
+- `assignment.color` 既可以是预设 id，也可以是 `custom` 里某条的 id（`custom:<base36>`）；
+- 读取时逐个校验（颜色必须存在、自定义色的 id 合 `^custom:[a-z0-9]{1,24}$`、hex 能归一成 `#rrggbb`、
+  名称非空、值必须是对象），脏数据与指向不存在颜色的 assignment 直接丢，自定义色最多 40 条；
 - 跨标签页用 `storage` 事件同步（只换内存、不回写，避免两个标签页互相打架）；
 - 主题切换（`body[data-ds-dark-theme]` 由内置 boot-theme 用 `toggleAttribute` 维护）会触发
   重算实色与透明度：浅色主题用偏深的实色 + 16% 底，深色主题用偏亮的实色 + 26% 底。
 
+## 3b. 自定义颜色与取色弹层
+
+- 预设色是 `{ id, name(i18n), light, dark }`，自定义色是 `{ id, name(用户起的), hex }`；
+  `solidOf(entry)` 统一成"取 entry.hex，没有就按主题取 light/dark"，所以 `makeDot`、行内样式、
+  设置页圆点三处都不用分辨颜色类型；
+- `upsertCustom({ id, hex, name })` **按 hex 去重**：同一色值换个名字会改写原条目而不是新增，
+  否则用户很快会攒出一串同色不同名的条目；
+- `removeCustom(id)` 会同时清掉引用它的 `assignment`，避免留下"标签指向已删除颜色"的悬空引用
+  —— 校验层也会兜底丢弃这类数据，但用户主动删除时应当立刻反映到界面上；
+- 取色弹层注册在 `shell.overlay`（`list` 槽，`id: project-color-labels.dialog`），关闭时组件
+  直接 `return null`。弹层里用 `<input type="color">` 调起系统调色盘（不自己画色轮，省掉一整块
+  canvas 代码与可访问性负担），旁边配一个 hex 输入框给精确取值；预览行用的是**和真实行完全相同的
+  两条样式**（`linear-gradient(tint, tint)` + 项目行的 `inset 2px 0 0 solid`），所见即所得；
+- 菜单里的自定义色点由 apply 的第 ⑥ 段增量注册：按 `id+hex` 算签名，签名变化才 dispose 旧条目再注册，
+  避免每次状态变更都把 9 个色点全部重注册一遍。
+
 ## 4. 设置页
 
 `ctx.slots.inject('settings.section', …)` 注册一张卡片（`order: 26`），列出所有已上色项目：
-每行一个色点 + 名称 + 8 个色钮 + 清除，底部"全部清除"。没有数据时只显示一句引导文案。
+每行一个色点 + 名称 + 全部颜色钮（预设 + 自定义，自动换行） + 清除，底部"全部清除"；
+下面再挂一块「自定义颜色」：逐条列出圆点 / 名称 / hex / 删除，底部「新建自定义颜色…」。
+没有数据时只显示一句引导文案。
 
 ## 5. 调试入口
 

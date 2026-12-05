@@ -66,36 +66,77 @@ window.__ModuleLoader__.load({
 
     /* ────────────────────────────── 状态 ────────────────────────────── */
 
-    /** @type {{ assignments: Record<string, { color: string, title?: string, at?: number }> }} */
-    let state = { assignments: {} }
+    /** @type {{
+     *   assignments: Record<string, { color: string, title?: string, at?: number }>,
+     *   custom: Array<{ id: string, name: string, hex: string }>,
+     * }} */
+    let state = { assignments: {}, custom: [] }
+
+    /** 自定义色 id 与色值的合法形状（落盘的脏数据一律按这个清洗）。 */
+    const CUSTOM_ID = /^custom:[a-z0-9]{1,24}$/
+    const MAX_CUSTOM = 40
+    const MAX_NAME = 40
     const listeners = new Set()
+
+    /** `#abc` / `abc` / `#AABBCC` 都收，统一成小写 `#aabbcc`；其他一律 null。 */
+    function normalizeHex(value) {
+      if (typeof value !== 'string') return null
+      let text = value.trim().toLowerCase()
+      if (text.startsWith('#')) text = text.slice(1)
+      if (/^[0-9a-f]{3}$/.test(text)) {
+        text = text
+          .split('')
+          .map((char) => char + char)
+          .join('')
+      }
+      return /^[0-9a-f]{6}$/.test(text) ? `#${text}` : null
+    }
+
+    /** 只保留形状合法的自定义色：id 合模式、色值可解析、名称非空；同 id 去重、最多 40 条。 */
+    function normalizeCustom(raw) {
+      if (!Array.isArray(raw)) return []
+      const seen = new Set()
+      const list = []
+      for (const item of raw) {
+        if (!item || typeof item !== 'object') continue
+        const id = typeof item.id === 'string' ? item.id.trim() : ''
+        const hex = normalizeHex(item.hex)
+        const name = typeof item.name === 'string' ? item.name.trim().slice(0, MAX_NAME) : ''
+        if (!CUSTOM_ID.test(id) || !hex || name === '' || seen.has(id)) continue
+        seen.add(id)
+        list.push({ id, hex, name })
+        if (list.length >= MAX_CUSTOM) break
+      }
+      return list
+    }
 
     function normalize(raw) {
       const assignments = {}
+      const custom = normalizeCustom(raw?.custom)
       if (!raw || typeof raw !== 'object' || typeof raw.assignments !== 'object' || raw.assignments === null) {
-        return { assignments }
+        return { assignments, custom }
       }
       for (const [workspaceId, value] of Object.entries(raw.assignments)) {
         if (typeof workspaceId !== 'string' || workspaceId === '') continue
         if (!value || typeof value !== 'object') continue
         const color = typeof value.color === 'string' ? value.color : ''
-        if (!PALETTE_BY_ID.has(color)) continue
+        if (!PALETTE_BY_ID.has(color) && !custom.some((entry) => entry.id === color)) continue
         assignments[workspaceId] = {
           color,
           title: typeof value.title === 'string' ? value.title.slice(0, 200) : '',
           at: typeof value.at === 'number' ? value.at : undefined,
         }
       }
-      return { assignments }
+      return { assignments, custom }
     }
 
     function readStorage() {
       try {
         const text = window.localStorage.getItem(STORAGE_KEY)
-        if (!text) return { assignments: {} }
+        if (!text) return { assignments: {}, custom: [] }
         return normalize(JSON.parse(text))
       } catch {
-        return { assignments: {} }
+        return { assignments: {}, custom: [] }
       }
     }
 
@@ -109,11 +150,11 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** 就地换状态并落盘（用户操作走这里）。 */
-    function commit(next) {
-      state = next
+    /** 就地换状态并落盘（用户操作走这里）。传的是补丁，没提到的字段保持不变。 */
+    function commit(patch) {
+      state = { assignments: state.assignments, custom: state.custom, ...patch }
       try {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
       } catch (error) {
         console.warn('[project-color-labels] 写入 localStorage 失败（本次仅内存生效）', error)
       }
@@ -134,7 +175,7 @@ window.__ModuleLoader__.load({
     function setColor(workspaceId, colorId, title) {
       if (typeof workspaceId !== 'string' || workspaceId === '') return
       const assignments = { ...state.assignments }
-      if (!colorId || !PALETTE_BY_ID.has(colorId)) {
+      if (!colorId || !colorEntry(colorId)) {
         delete assignments[workspaceId]
       } else {
         const previous = assignments[workspaceId]
@@ -152,6 +193,56 @@ window.__ModuleLoader__.load({
     }
 
     state = readStorage()
+
+    /* ───────────────────── 自定义颜色（可命名保存） ───────────────────── */
+
+    function customOf(id) {
+      return state.custom.find((entry) => entry.id === id)
+    }
+
+    /** 预设色与自定义色统一成「颜色条目」；未知 id 返回 undefined。 */
+    function colorEntry(id) {
+      return PALETTE_BY_ID.get(id) ?? customOf(id) ?? undefined
+    }
+
+    function allColors() {
+      return [...PALETTE, ...state.custom]
+    }
+
+    let customSeq = 0
+
+    function newCustomId() {
+      customSeq += 1
+      return `custom:${Date.now().toString(36)}${customSeq.toString(36)}`
+    }
+
+    /**
+     * 新建或改写一条自定义色。同一个色值只留一条（按 hex 去重），
+     * 于是「同一个颜色换个名字」不会堆出一串一模一样的条目。返回它的 id（色值非法时返回 ''）。
+     */
+    function upsertCustom({ id, hex, name } = {}) {
+      const normalized = normalizeHex(hex)
+      if (!normalized) return ''
+      const label = (typeof name === 'string' ? name.trim().slice(0, MAX_NAME) : '') || normalized
+      const byId = id && CUSTOM_ID.test(id) ? customOf(id) : undefined
+      const target = byId ?? state.custom.find((entry) => entry.hex === normalized)
+      const entry = { id: target?.id ?? newCustomId(), hex: normalized, name: label }
+      const custom = target
+        ? state.custom.map((item) => (item.id === entry.id ? entry : item))
+        : [...state.custom, entry].slice(-MAX_CUSTOM)
+      commit({ custom })
+      return entry.id
+    }
+
+    /** 删掉一条自定义色，同时清掉用着它的项目（否则会留下指向不存在颜色的 assignment）。 */
+    function removeCustom(id) {
+      if (!customOf(id)) return
+      const assignments = {}
+      for (const [workspaceId, value] of Object.entries(state.assignments)) {
+        if (value.color !== id) assignments[workspaceId] = value
+      }
+      commit({ custom: state.custom.filter((entry) => entry.id !== id), assignments })
+    }
 
     /* ────────────────────────────── 颜色 → CSS ────────────────────────────── */
 
@@ -171,7 +262,8 @@ window.__ModuleLoader__.load({
     }
 
     function solidOf(entry) {
-      return isDark() ? entry.dark : entry.light
+      // 自定义色只有一个色值，两种主题通用；预设色按主题各取一套。
+      return entry.hex ?? (isDark() ? entry.dark : entry.light)
     }
 
     /** 底色透明度：浅色主题淡一点，深色主题重一点，两边观感接近。 */
@@ -245,7 +337,7 @@ window.__ModuleLoader__.load({
       clearMarks()
       const targets = new Map()
       for (const [workspaceId, assignment] of Object.entries(state.assignments)) {
-        const entry = PALETTE_BY_ID.get(assignment.color)
+        const entry = colorEntry(assignment.color)
         if (entry) targets.set(workspaceId, entry)
       }
       if (targets.size === 0) return
@@ -343,19 +435,36 @@ window.__ModuleLoader__.load({
     function buildColorActions(t, target) {
       const { workspaceId, title } = target
       const current = state.assignments[workspaceId]?.color
-      const actions = PALETTE.map((entry) => ({
+
+      const applyColor = (entry) => {
+        setColor(workspaceId, entry.id, title)
+        ctxNotify(
+          countPainted() > 0
+            ? t('toast.set', { name: title || workspaceId })
+            : t('toast.unpainted', { name: title || workspaceId }),
+        )
+      }
+
+      // 预设色与自定义色走同一个构造器：预设用 i18n 名称，自定义色用用户起的名字。
+      const actionOf = (entry) => ({
         id: `color.${entry.id}`,
-        label: `${current === entry.id ? '✓ ' : ''}${t(`color.${entry.id}`)}`,
+        label: `${current === entry.id ? '✓ ' : ''}${entry.name ?? t(`color.${entry.id}`)}`,
         icon: { key: iconKey(entry) },
-        run: () => {
-          setColor(workspaceId, entry.id, title)
-          ctxNotify(
-            countPainted() > 0
-              ? t('toast.set', { name: title || workspaceId })
-              : t('toast.unpainted', { name: title || workspaceId }),
-          )
-        },
-      }))
+        run: () => applyColor(entry),
+      })
+
+      const actions = PALETTE.map(actionOf)
+      state.custom.forEach((entry, index) => {
+        const item = actionOf(entry)
+        if (index === 0) item.separatorBefore = true
+        actions.push(item)
+      })
+      actions.push({
+        id: 'color.custom',
+        label: t('menu.custom'),
+        separatorBefore: true,
+        run: () => openDialog({ workspaceId, title }),
+      })
       actions.push({
         id: 'color.clear',
         label: t('menu.clear'),
@@ -405,6 +514,294 @@ window.__ModuleLoader__.load({
             verticalAlign: 'middle',
           },
         })
+      }
+    }
+
+    /* ───────────────────── 自定义颜色的取色弹层 ───────────────────── */
+
+    /** 弹层开合状态：纯 UI，不落盘。 */
+    let dialog = { open: false, workspaceId: '', title: '' }
+    const dialogListeners = new Set()
+
+    function emitDialog() {
+      for (const listener of [...dialogListeners]) {
+        try {
+          listener()
+        } catch (error) {
+          console.warn('[project-color-labels] dialog listener failed', error)
+        }
+      }
+    }
+
+    /** 打开取色弹层；不给 workspaceId 时只用来「新建一条常用颜色」。 */
+    function openDialog(options) {
+      dialog = {
+        open: true,
+        workspaceId: typeof options?.workspaceId === 'string' ? options.workspaceId : '',
+        title: typeof options?.title === 'string' ? options.title : '',
+      }
+      emitDialog()
+    }
+
+    function closeDialog() {
+      if (!dialog.open) return
+      dialog = { ...dialog, open: false }
+      emitDialog()
+    }
+
+    /**
+     * 取色弹层：原生 `<input type="color">` 调起系统调色盘，旁边同时给十六进制输入框，
+     * 下面用真实的行样式做即时预览（含左侧竖条），最后可以把颜色命名保存成常用色。
+     */
+    function makeColorDialog(t) {
+      const BUTTON = {
+        fontSize: 12,
+        padding: '5px 12px',
+        borderRadius: 8,
+        border: '1px solid rgba(127,127,127,.35)',
+        background: 'transparent',
+        color: 'inherit',
+        cursor: 'pointer',
+      }
+      const INPUT = {
+        fontSize: 13,
+        padding: '5px 8px',
+        borderRadius: 8,
+        border: '1px solid rgba(127,127,127,.35)',
+        background: 'transparent',
+        color: 'inherit',
+        outline: 'none',
+      }
+
+      return function ColorDialog() {
+        const [, force] = react.useState(0)
+        react.useEffect(() => {
+          const listener = () => force((value) => value + 1)
+          dialogListeners.add(listener)
+          return () => dialogListeners.delete(listener)
+        }, [])
+        const [hex, setHex] = react.useState('#0ea5e9')
+        const [name, setName] = react.useState('')
+        const [message, setMessage] = react.useState('')
+
+        react.useEffect(() => {
+          if (!dialog.open) return
+          setHex('#0ea5e9')
+          setName('')
+          setMessage('')
+        }, [dialog.open])
+
+        react.useEffect(() => {
+          if (!dialog.open) return
+          const onKey = (event) => {
+            if (event?.key === 'Escape') closeDialog()
+          }
+          window.addEventListener('keydown', onKey)
+          return () => window.removeEventListener('keydown', onKey)
+        }, [dialog.open])
+
+        if (!dialog.open) return null
+
+        const solid = normalizeHex(hex) ?? '#0ea5e9'
+        const tint = tintOf({ hex: solid })
+        const preview = name.trim() || t('dialog.previewProject')
+
+        const save = () => {
+          const normalized = normalizeHex(hex)
+          if (!normalized) {
+            setMessage(t('dialog.hexInvalid'))
+            return
+          }
+          const label = name.trim() || t('dialog.defaultName', { n: state.custom.length + 1 })
+          const id = upsertCustom({ hex: normalized, name: label })
+          if (!id) {
+            setMessage(t('dialog.hexInvalid'))
+            return
+          }
+          if (dialog.workspaceId) {
+            setColor(dialog.workspaceId, id, dialog.title)
+            ctxNotify(
+              countPainted() > 0
+                ? t('toast.set', { name: dialog.title || dialog.workspaceId })
+                : t('toast.unpainted', { name: dialog.title || dialog.workspaceId }),
+            )
+          } else {
+            ctxNotify(t('toast.customSaved', { name: label }))
+          }
+          closeDialog()
+        }
+
+        const row = (paddingLeft) =>
+          h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                height: 30,
+                padding: `0 8px 0 ${paddingLeft}px`,
+                borderRadius: 6,
+                backgroundImage: `linear-gradient(${tint}, ${tint})`,
+                boxShadow: paddingLeft === 8 ? `inset 2px 0 0 ${solid}` : undefined,
+              },
+            },
+            h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, preview),
+          )
+
+        return h(
+          'div',
+          {
+            style: {
+              position: 'fixed',
+              inset: 0,
+              zIndex: 2000,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: 'rgba(0, 0, 0, 0.45)',
+              padding: 24,
+            },
+            onClick: (event) => {
+              if (event?.target === event?.currentTarget) closeDialog()
+            },
+          },
+          h(
+            'div',
+            {
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-label': t('dialog.titleCreate'),
+              style: {
+                width: 340,
+                maxWidth: '100%',
+                borderRadius: 14,
+                padding: 16,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+                fontSize: 13,
+                lineHeight: 1.5,
+                background: 'var(--dsw-alias-bg-layer-2, #1f1f21)',
+                color: 'var(--dsw-alias-label-primary, inherit)',
+                boxShadow: '0 24px 64px rgba(0, 0, 0, 0.4)',
+                border: '1px solid rgba(127,127,127,.22)',
+              },
+            },
+            h(
+              'div',
+              { style: { fontSize: 14, fontWeight: 600 } },
+              dialog.workspaceId
+                ? t('dialog.titleAssign', { name: dialog.title || dialog.workspaceId })
+                : t('dialog.titleCreate'),
+            ),
+            h(
+              'div',
+              {
+                style: {
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                  padding: '8px 10px',
+                  borderRadius: 10,
+                  border: '1px solid rgba(127,127,127,.22)',
+                },
+              },
+              row(8),
+              row(26),
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+              h('input', {
+                type: 'color',
+                value: solid,
+                'aria-label': t('dialog.pick'),
+                onChange: (event) => {
+                  setHex(event.target.value)
+                  setMessage('')
+                },
+                style: {
+                  width: 40,
+                  height: 32,
+                  padding: 0,
+                  border: '1px solid rgba(127,127,127,.35)',
+                  borderRadius: 8,
+                  background: 'transparent',
+                  cursor: 'pointer',
+                },
+              }),
+              h('input', {
+                type: 'text',
+                value: hex,
+                maxLength: 9,
+                spellCheck: false,
+                'aria-label': t('dialog.hex'),
+                onChange: (event) => {
+                  setHex(event.target.value)
+                  setMessage('')
+                },
+                style: { ...INPUT, flex: '1 1 auto', fontFamily: 'ui-monospace, SFMono-Regular, monospace' },
+              }),
+              h('span', { style: { fontSize: 12, opacity: 0.55 } }, t('dialog.pick')),
+            ),
+            state.custom.length > 0
+              ? h(
+                  'div',
+                  { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                  state.custom.map((item) =>
+                    h('button', {
+                      key: item.id,
+                      type: 'button',
+                      title: `${item.name} · ${item.hex}`,
+                      onClick: () => {
+                        setHex(item.hex)
+                        setName(item.name)
+                        setMessage('')
+                      },
+                      style: {
+                        width: 22,
+                        height: 22,
+                        padding: 0,
+                        borderRadius: 999,
+                        background: item.hex,
+                        border: '1px solid rgba(127,127,127,.45)',
+                        cursor: 'pointer',
+                      },
+                    }),
+                  ),
+                )
+              : null,
+            h(
+              'label',
+              { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+              h('span', { style: { fontSize: 12, opacity: 0.7 } }, t('dialog.name')),
+              h('input', {
+                type: 'text',
+                value: name,
+                maxLength: 40,
+                placeholder: t('dialog.namePlaceholder'),
+                onChange: (event) => setName(event.target.value),
+                style: INPUT,
+              }),
+            ),
+            message ? h('div', { style: { fontSize: 12, color: '#e5484d' } }, message) : null,
+            h(
+              'div',
+              { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } },
+              h('button', { type: 'button', onClick: closeDialog, style: BUTTON }, t('dialog.cancel')),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: save,
+                  style: { ...BUTTON, background: solid, border: '1px solid transparent', color: '#fff', fontWeight: 500 },
+                },
+                t('dialog.save'),
+              ),
+            ),
+          ),
+        )
       }
     }
 
@@ -471,7 +868,7 @@ window.__ModuleLoader__.load({
                         width: 10,
                         height: 10,
                         borderRadius: 3,
-                        background: solidOf(PALETTE_BY_ID.get(assignment.color) ?? PALETTE[0]),
+                        background: solidOf(colorEntry(assignment.color) ?? PALETTE[0]),
                         flex: '0 0 auto',
                       },
                     }),
@@ -490,8 +887,18 @@ window.__ModuleLoader__.load({
                     ),
                     h(
                       'span',
-                      { style: { display: 'flex', alignItems: 'center', gap: 6, flex: '0 0 auto' } },
-                      PALETTE.map((entry) =>
+                      {
+                        style: {
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          flex: '0 1 auto',
+                          flexWrap: 'wrap',
+                          justifyContent: 'flex-end',
+                          maxWidth: 260,
+                        },
+                      },
+                      allColors().map((entry) =>
                         h(Swatch, {
                           key: entry.id,
                           entry,
@@ -521,6 +928,86 @@ window.__ModuleLoader__.load({
                   ),
                 ),
               ),
+          h(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                paddingTop: 10,
+                borderTop: '1px solid rgba(127,127,127,.22)',
+              },
+            },
+            h('div', { style: { fontWeight: 500, opacity: 0.85 } }, t('settings.customTitle')),
+            state.custom.length === 0
+              ? h('div', { style: { opacity: 0.6, fontStyle: 'italic' } }, t('settings.customEmpty'))
+              : h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+                  state.custom.map((entry) =>
+                    h(
+                      'div',
+                      { key: entry.id, style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                      h('span', {
+                        'aria-hidden': 'true',
+                        style: {
+                          width: 12,
+                          height: 12,
+                          borderRadius: 999,
+                          flex: '0 0 auto',
+                          background: solidOf(entry),
+                          boxShadow: 'inset 0 0 0 1px rgba(0, 0, 0, 0.22)',
+                        },
+                      }),
+                      h('span', { style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis' } }, entry.name),
+                      h('code', { style: { fontSize: 12, opacity: 0.55 } }, entry.hex),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          onClick: () => {
+                            removeCustom(entry.id)
+                            ctxNotify(t('toast.customRemoved', { name: entry.name }))
+                          },
+                          style: {
+                            flex: '0 0 auto',
+                            fontSize: 12,
+                            padding: '2px 8px',
+                            borderRadius: 6,
+                            border: '1px solid rgba(127,127,127,.35)',
+                            background: 'transparent',
+                            color: 'inherit',
+                            cursor: 'pointer',
+                          },
+                        },
+                        t('settings.customRemove'),
+                      ),
+                    ),
+                  ),
+                ),
+            h(
+              'div',
+              { style: { display: 'flex', justifyContent: 'flex-end' } },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: () => openDialog({}),
+                  style: {
+                    fontSize: 12,
+                    padding: '4px 10px',
+                    borderRadius: 6,
+                    border: '1px solid rgba(127,127,127,.35)',
+                    background: 'transparent',
+                    color: 'inherit',
+                    cursor: 'pointer',
+                  },
+                },
+                t('settings.customNew'),
+              ),
+            ),
+          ),
           entries.length > 0
             ? h(
                 'div',
@@ -555,6 +1042,7 @@ window.__ModuleLoader__.load({
 
     const ZH = {
       'menu.section': '颜色标签',
+      'menu.custom': '自定义颜色…',
       'menu.clear': '清除颜色',
       'color.rose': '玫红',
       'color.orange': '橘橙',
@@ -570,14 +1058,32 @@ window.__ModuleLoader__.load({
       'settings.empty': '还没有给任何项目上色。',
       'settings.remove': '清除',
       'settings.clearAll': '全部清除',
+      'settings.customTitle': '自定义颜色',
+      'settings.customEmpty': '还没有保存过自定义颜色。',
+      'settings.customNew': '新建自定义颜色…',
+      'settings.customRemove': '删除',
       'toast.set': '已标记「{name}」',
       'toast.cleared': '已清除「{name}」',
       'toast.unpainted': '已保存「{name}」的颜色，但侧边栏里没找到对应的行',
       'toast.clearedAll': '已清除全部颜色标签',
+      'toast.customSaved': '已保存自定义颜色「{name}」',
+      'toast.customRemoved': '已删除自定义颜色「{name}」',
+      'dialog.titleAssign': '给「{name}」选颜色',
+      'dialog.titleCreate': '新建自定义颜色',
+      'dialog.pick': '调色盘',
+      'dialog.hex': '十六进制色值',
+      'dialog.hexInvalid': '色值格式不对，用 #RRGGBB 或 #RGB',
+      'dialog.name': '名称（保存后可在菜单里直接复用）',
+      'dialog.namePlaceholder': '例如：品牌绿',
+      'dialog.defaultName': '自定义 {n}',
+      'dialog.previewProject': '项目',
+      'dialog.cancel': '取消',
+      'dialog.save': '保存并应用',
     }
 
     const EN = {
       'menu.section': 'Color label',
+      'menu.custom': 'Custom color…',
       'menu.clear': 'Clear color',
       'color.rose': 'Rose',
       'color.orange': 'Orange',
@@ -593,10 +1099,27 @@ window.__ModuleLoader__.load({
       'settings.empty': 'No project has a color label yet.',
       'settings.remove': 'Clear',
       'settings.clearAll': 'Clear all',
+      'settings.customTitle': 'Custom colors',
+      'settings.customEmpty': 'No custom color saved yet.',
+      'settings.customNew': 'New custom color…',
+      'settings.customRemove': 'Delete',
       'toast.set': 'Labeled "{name}"',
       'toast.cleared': 'Cleared "{name}"',
       'toast.unpainted': 'Saved "{name}" but no matching row was found in the sidebar',
       'toast.clearedAll': 'Cleared every color label',
+      'toast.customSaved': 'Saved custom color "{name}"',
+      'toast.customRemoved': 'Deleted custom color "{name}"',
+      'dialog.titleAssign': 'Pick a color for "{name}"',
+      'dialog.titleCreate': 'New custom color',
+      'dialog.pick': 'Palette',
+      'dialog.hex': 'Hex value',
+      'dialog.hexInvalid': 'Invalid hex value — use #RRGGBB or #RGB',
+      'dialog.name': 'Name (reusable from the menu once saved)',
+      'dialog.namePlaceholder': 'e.g. Brand green',
+      'dialog.defaultName': 'Custom {n}',
+      'dialog.previewProject': 'Project',
+      'dialog.cancel': 'Cancel',
+      'dialog.save': 'Save and apply',
     }
 
     function apply(ctx) {
@@ -742,7 +1265,71 @@ window.__ModuleLoader__.load({
         console.warn('[project-color-labels] 设置页注册失败', error)
       }
 
-      /* ⑥ 调试/脚本入口（控制台里手动排查用，不参与插件逻辑） */
+      /* ⑥ 自定义颜色的色点：条目随用户新建/删除变化，所以按签名增量注册，别每轮全量重注册 */
+      try {
+        const disposers = new Map()
+        let signature = ''
+        const syncCustomDots = () => {
+          const next = state.custom.map((entry) => `${entry.id}${entry.hex}`).join('|')
+          if (next === signature) return
+          signature = next
+          for (const [id, dispose] of disposers) {
+            if (typeof dispose === 'function') {
+              try {
+                dispose()
+              } catch {
+                /* 卸载失败不影响后续注册 */
+              }
+            }
+            disposers.delete(id)
+          }
+          for (const entry of state.custom) {
+            const dispose = ctx.effect(
+              () =>
+                ctx.slots.inject('contextMenu.icon', () =>
+                  ctx.slots.register({ name: 'contextMenu.icon', key: iconKey(entry) }, makeDot(entry)),
+                ),
+              `project-color-labels: dot ${entry.id}`,
+            )
+            disposers.set(entry.id, dispose)
+          }
+        }
+        syncCustomDots()
+        ctx.effect(() => {
+          const off = subscribe(syncCustomDots)
+          return () => {
+            off()
+            for (const dispose of disposers.values()) {
+              if (typeof dispose === 'function') {
+                try {
+                  dispose()
+                } catch {
+                  /* 忽略 */
+                }
+              }
+            }
+            disposers.clear()
+          }
+        }, 'project-color-labels: custom dots')
+      } catch (error) {
+        console.warn('[project-color-labels] 自定义颜色色点注册失败（不影响菜单）', error)
+      }
+
+      /* ⑦ 取色弹层（挂进 shell.overlay，关闭时自己返回 null） */
+      const ColorDialog = makeColorDialog(t)
+      try {
+        ctx.effect(
+          () =>
+            ctx.slots.inject('shell.overlay', () =>
+              ctx.slots.register({ name: 'shell.overlay', id: 'project-color-labels.dialog' }, ColorDialog),
+            ),
+          'project-color-labels: dialog',
+        )
+      } catch (error) {
+        console.warn('[project-color-labels] 取色弹层注册失败（菜单里仍可用预设色）', error)
+      }
+
+      /* ⑧ 调试/脚本入口（控制台里手动排查用，不参与插件逻辑） */
       window.__DSH_PROJECT_COLOR_LABELS__ = {
         resync: syncStyles,
         palette: PALETTE.map((entry) => entry.id),
@@ -750,6 +1337,14 @@ window.__ModuleLoader__.load({
         set: (workspaceId, colorId, title) => setColor(workspaceId, colorId || '', title),
         clear: (workspaceId) => setColor(workspaceId, ''),
         clearAll,
+        custom: () => JSON.parse(JSON.stringify(state.custom)),
+        colors: () => allColors().map((entry) => entry.id),
+        upsertCustom,
+        removeCustom,
+        normalizeHex,
+        openDialog: (workspaceId, title) => openDialog({ workspaceId, title }),
+        dialogOpen: () => dialog.open,
+        closeDialog,
       }
     }
 

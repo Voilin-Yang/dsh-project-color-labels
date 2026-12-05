@@ -18,7 +18,9 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-const source = fs.readFileSync(path.join(here, '..', 'client.js'), 'utf8')
+// 默认跑仓库里的 client.js；PCL_CLIENT 可指向「装进 profile 后的那份」，用来验收分发包
+const clientPath = process.env.PCL_CLIENT || path.join(here, '..', 'client.js')
+const source = fs.readFileSync(clientPath, 'utf8')
 
 /* ─────────────────────── 最小的假 DOM ─────────────────────── */
 
@@ -317,7 +319,7 @@ test('body 还没挂载时不抛异常（上色 effect 跳过 observer，其余�
   dom.document.body = null
 
   const runtime = makeCtx(module, { document: dom.document, window })
-  assert.equal(runtime.effects.length, 14)
+  assert.equal(runtime.effects.length, 16)
   // 上色是空操作：既没崩，也没往不存在的行上写东西
   assert.equal(runtime.notifications.length, 0)
   assert.doesNotThrow(() => window.__DSH_PROJECT_COLOR_LABELS__.resync())
@@ -359,6 +361,8 @@ test('客户端半边导出 apply / inject，并注册全部 effect', () => {
       'project-color-labels: dot slate',
       'project-color-labels: dot clear',
       'project-color-labels: settings section',
+      'project-color-labels: custom dots',
+      'project-color-labels: dialog',
     ],
   )
 })
@@ -389,15 +393,17 @@ test('workspace 右键菜单：8 个颜色 + 清除项，未上色时清除项�
   const [root] = actions
   assert.equal(root.id, 'root')
   assert.equal(root.label, '颜色标签')
-  assert.equal(root.children.length, 9)
+  assert.equal(root.children.length, 10)
   assert.deepEqual(
     root.children.slice(0, 8).map((action) => action.id),
     ['color.rose', 'color.orange', 'color.amber', 'color.lime', 'color.teal', 'color.sky', 'color.violet', 'color.slate'],
   )
   assert.equal(root.children[0].label, '玫红')
-  assert.equal(root.children[8].id, 'color.clear')
-  assert.equal(root.children[8].disabled, true)
-  assert.equal(root.children[8].separatorBefore, true)
+  assert.equal(root.children[8].id, 'color.custom')
+  assert.equal(root.children[8].label, '自定义颜色…')
+  assert.equal(root.children[9].id, 'color.clear')
+  assert.equal(root.children[9].disabled, true)
+  assert.equal(root.children[9].separatorBefore, true)
 })
 
 test('点颜色 → 落盘 localStorage、菜单勾选迁移、整组行被打上标记', () => {
@@ -603,4 +609,165 @@ test('脏数据一律丢弃（未知颜色、非对象、空 id）', () => {
   const module = loadClient({ document: dom.document, window })
   makeCtx(module, { document: dom.document, window })
   assert.deepEqual(Object.keys(window.__DSH_PROJECT_COLOR_LABELS__.list()), ['ok'])
+})
+
+/* ─────────────────────── 自定义颜色（调色盘 + 命名保存） ─────────────────────── */
+
+test('normalizeHex 接受 #RGB / #RRGGBB / 无井号，其余返回 null', () => {
+  const env = setup()
+  const { normalizeHex } = env.window.__DSH_PROJECT_COLOR_LABELS__
+  assert.equal(normalizeHex('#abc'), '#aabbcc')
+  assert.equal(normalizeHex('AABBCC'), '#aabbcc')
+  assert.equal(normalizeHex('  #12Ff00 '), '#12ff00')
+  assert.equal(normalizeHex('#12f'), '#1122ff')
+  assert.equal(normalizeHex('abcdefg'), null)
+  assert.equal(normalizeHex('#12345'), null)
+  assert.equal(normalizeHex(12), null)
+})
+
+test('自定义颜色：命名保存 → 菜单里出现该条目并可直接上色', () => {
+  const env = setup()
+  const { group, projectRow, sessionRows } = makeGroup({ workspaceId: 'ws_1', sessions: ['sess_1'] })
+  env.body.appendChild(group)
+
+  const api = env.window.__DSH_PROJECT_COLOR_LABELS__
+  const id = api.upsertCustom({ hex: '#123456', name: '品牌绿' })
+  assert.equal(id, 'custom:' + id.slice('custom:'.length))
+
+  const stored = JSON.parse(env.window.localStorage.getItem('dsh.project-color-labels.v1'))
+  assert.deepEqual(stored.custom, [{ id, hex: '#123456', name: '品牌绿' }])
+
+  const contribution = env.menus.find((menu) => menu.target === 'workspace')
+  const children = contribution.resolve({ workspaceId: 'ws_1', path: '/tmp/demo' }, new AbortController().signal)[0]
+    .children
+  const custom = children.find((action) => action.id === `color.${id}`)
+  assert.ok(custom, '自定义颜色应当出现在子菜单里')
+  assert.equal(custom.label, '品牌绿')
+  assert.equal(custom.separatorBefore, true)
+  assert.deepEqual(custom.icon, { key: `pcl.color.${id}` })
+
+  custom.run()
+  assert.equal(projectRow.getAttribute('data-pcl-row'), id)
+  assert.equal(
+    projectRow.style.props['background-image'],
+    'linear-gradient(rgba(18, 52, 86, 0.16), rgba(18, 52, 86, 0.16))',
+  )
+  assert.equal(projectRow.style.props['box-shadow'], 'inset 2px 0 0 #123456')
+  assert.equal(sessionRows[0].getAttribute('data-pcl-row'), id)
+  assert.equal(children.find((action) => action.id === `color.${id}`).label, '品牌绿')
+
+  // 下次打开菜单时勾选落到自定义色上
+  const reopened = contribution.resolve({ workspaceId: 'ws_1', path: '/tmp/demo' }, new AbortController().signal)[0]
+    .children
+  assert.equal(reopened.find((action) => action.id === `color.${id}`).label, '✓ 品牌绿')
+})
+
+test('同一个色值只留一条自定义色，改名不新增条目', () => {
+  const env = setup()
+  const api = env.window.__DSH_PROJECT_COLOR_LABELS__
+  const first = api.upsertCustom({ hex: '#0f766e', name: '青' })
+  const second = api.upsertCustom({ hex: '#0F766E', name: '深青' })
+  assert.equal(first, second)
+  assert.equal(api.custom().length, 1)
+  assert.equal(api.custom()[0].name, '深青')
+})
+
+test('删除自定义色时，用着它的项目一并清掉（不留悬空引用）', () => {
+  const env = setup()
+  const { group, projectRow } = makeGroup({ workspaceId: 'ws_1' })
+  env.body.appendChild(group)
+
+  const api = env.window.__DSH_PROJECT_COLOR_LABELS__
+  const id = api.upsertCustom({ hex: '#7c3aed', name: '紫' })
+  api.set('ws_1', id, 'demo')
+  assert.equal(projectRow.getAttribute('data-pcl-row'), id)
+
+  api.removeCustom(id)
+  assert.equal(api.custom().length, 0)
+  assert.deepEqual(api.list(), {})
+  assert.equal(projectRow.getAttribute('data-pcl-row'), null)
+})
+
+test('深色主题下自定义色实色不变、底色透明度换成 0.26', () => {
+  const env = setup()
+  const { group, projectRow } = makeGroup({ workspaceId: 'ws_1' })
+  env.body.appendChild(group)
+
+  const api = env.window.__DSH_PROJECT_COLOR_LABELS__
+  const id = api.upsertCustom({ hex: '#22d3ee', name: '冰蓝' })
+  api.set('ws_1', id, 'demo')
+  env.body.setAttribute('data-ds-dark-theme', '')
+  api.resync()
+
+  assert.equal(
+    projectRow.style.props['background-image'],
+    'linear-gradient(rgba(34, 211, 238, 0.26), rgba(34, 211, 238, 0.26))',
+  )
+  assert.equal(projectRow.style.props['box-shadow'], 'inset 2px 0 0 #22d3ee')
+})
+
+test('脏的自定义色一律丢弃，指向不存在颜色的 assignment 也丢弃', () => {
+  const dom = makeDocument()
+  const window = makeWindow()
+  window.store.set(
+    'dsh.project-color-labels.v1',
+    JSON.stringify({
+      assignments: {
+        good: { color: 'custom:abc123', title: 'ok' },
+        dangling: { color: 'custom:missing1', title: 'gone' },
+      },
+      custom: [
+        { id: 'custom:abc123', hex: '#123456', name: ' 保留 ' },
+        { id: 'abc123', hex: '#123456', name: 'id 不合模式' },
+        { id: 'custom:bad1', hex: 'not-a-color', name: '色值非法' },
+        { id: 'custom:bad2', hex: '#123456', name: '   ' },
+        { id: 'custom:abc123', hex: '#654321', name: '重复 id' },
+        'oops',
+      ],
+    }),
+  )
+  const module = loadClient({ document: dom.document, window })
+  makeCtx(module, { document: dom.document, window })
+
+  const api = window.__DSH_PROJECT_COLOR_LABELS__
+  assert.deepEqual(api.custom(), [{ id: 'custom:abc123', hex: '#123456', name: '保留' }])
+  assert.deepEqual(Object.keys(api.list()), ['good'])
+})
+
+test('取色弹层注册进 shell.overlay，关闭时渲染 null，打开时带六进制与预览', () => {
+  const env = setup()
+  const slot = env.slots.find((entry) => entry.name === 'shell.overlay')
+  assert.ok(slot, '应当注册 shell.overlay')
+  assert.equal(slot.registration.declaration.id, 'project-color-labels.dialog')
+
+  const api = env.window.__DSH_PROJECT_COLOR_LABELS__
+  assert.equal(api.dialogOpen(), false)
+  assert.equal(slot.registration.component(), null, '关闭时不渲染任何东西')
+
+  api.openDialog('ws_1', 'demo')
+  assert.equal(api.dialogOpen(), true)
+  const tree = slot.registration.component()
+  const json = JSON.stringify(tree)
+  assert.match(json, /给「demo」选颜色/)
+  assert.match(json, /保存并应用/)
+  assert.match(json, /#0ea5e9/, '默认色值出现在输入框与预览里')
+  assert.match(json, /rgba\(14, 165, 233, 0\.16\)/, '预览用真实底色公式')
+
+  api.closeDialog()
+  assert.equal(api.dialogOpen(), false)
+  assert.equal(slot.registration.component(), null)
+})
+
+test('设置页能渲染自定义色列表与新建入口', () => {
+  const env = setup()
+  const section = env.slots.find((slot) => slot.name === 'settings.section')
+  const api = env.window.__DSH_PROJECT_COLOR_LABELS__
+  api.upsertCustom({ hex: '#ff7a00', name: '橙红' })
+
+  const json = JSON.stringify(section.registration.component())
+  assert.match(json, /自定义颜色/)
+  assert.match(json, /橙红/)
+  assert.match(json, /#ff7a00/)
+  assert.match(json, /新建自定义颜色/)
+  assert.match(json, /还没有给任何项目上色/)
 })

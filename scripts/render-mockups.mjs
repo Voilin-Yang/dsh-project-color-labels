@@ -145,7 +145,48 @@ function menuAction(label, { dot, chevron, danger, separator, checked } = {}) {
     </div>`
 }
 
-function page({ theme, menu = false, size }) {
+function dialogLayer(theme) {
+  const t = THEMES[theme]
+  const solid = '#0d9488'
+  const tint = `rgba(13, 148, 136, ${t.alpha})`
+  const row = (indent, label) => `
+    <div style="display:flex;align-items:center;gap:8px;height:30px;padding:0 8px 0 ${indent}px;border-radius:6px;
+      background-image:linear-gradient(${tint},${tint});${indent === 8 ? `box-shadow:inset 2px 0 0 ${solid};` : ''}">
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${label}</span>
+    </div>`
+  return `
+  <div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45)">
+    <div style="width:340px;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px;
+      background:${t.card};color:${t.text};border:1px solid ${t.cardLine};box-shadow:${t.shadow}">
+      <div style="font-size:14px;font-weight:600">给「deepseek-harness」选颜色</div>
+      <div style="display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:10px;border:1px solid ${t.line}">
+        ${row(8, 'deepseek-harness')}
+        ${row(26, '侧边栏颜色标签插件')}
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <div style="width:40px;height:32px;border-radius:8px;background:${solid};border:1px solid ${t.cardLine}"></div>
+        <div style="flex:1 1 auto;padding:5px 8px;border-radius:8px;border:1px solid ${t.cardLine};
+          font-family:ui-monospace, SFMono-Regular, monospace">#0d9488</div>
+        <span style="font-size:12px;opacity:.55">调色盘</span>
+      </div>
+      <div style="display:flex;gap:6px">
+        ${['#0d9488', '#7c3aed', '#e11d48', '#f59e0b']
+          .map((color) => `<span style="width:22px;height:22px;border-radius:999px;background:${color};border:1px solid ${t.cardLine}"></span>`)
+          .join('')}
+      </div>
+      <div style="display:flex;flex-direction:column;gap:4px">
+        <span style="font-size:12px;opacity:.7">名称（保存后可在菜单里直接复用）</span>
+        <div style="padding:5px 8px;border-radius:8px;border:1px solid ${t.cardLine}">品牌绿</div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <span style="font-size:12px;padding:5px 12px;border-radius:8px;border:1px solid ${t.cardLine}">取消</span>
+        <span style="font-size:12px;padding:5px 12px;border-radius:8px;background:${solid};color:#fff;font-weight:500">保存并应用</span>
+      </div>
+    </div>
+  </div>`
+}
+
+function page({ theme, menu = false, dialog = false, size }) {
   const t = THEMES[theme]
   const submenu = PALETTE.map((entry) =>
     menuAction(entry.zh, { dot: { color: solidOf(entry, theme) }, checked: entry.id === 'rose' }),
@@ -224,7 +265,8 @@ function page({ theme, menu = false, size }) {
     ${rows(theme)}
     ${menuPanel}
   </div>
-  ${menu ? '<div class="canvas"></div>' : ''}
+  ${menu || dialog ? '<div class="canvas"></div>' : ''}
+  ${dialog ? dialogLayer(theme) : ''}
 </div></body></html>`
 }
 
@@ -248,6 +290,7 @@ const jobs = [
   { name: 'sidebar-light', theme: 'light', menu: false, size: { width: 320, height: 420 } },
   { name: 'sidebar-dark', theme: 'dark', menu: false, size: { width: 320, height: 420 } },
   { name: 'context-menu', theme: 'dark', menu: true, size: { width: 560, height: 420 } },
+  { name: 'color-dialog', theme: 'dark', dialog: true, size: { width: 560, height: 420 } },
 ]
 
 for (const job of jobs) {
