@@ -12,6 +12,18 @@ Zero dependencies, zero build step, no network requests, and it never touches yo
    ▍ session · boot animation length
 ```
 
+## What it looks like
+
+> These three images are **illustrations**, not app screenshots — they are rendered with the same row metrics (32px height, 2px gap) and design tokens the plugin targets, including the real tint and left bar. Regenerate with `node scripts/render-mockups.mjs`.
+
+| Light | Dark |
+| --- | --- |
+| ![Light theme: four projects with their own color labels](docs/assets/sidebar-light.png) | ![Dark theme: four projects with their own color labels](docs/assets/sidebar-dark.png) |
+
+Right-click a project → `Color label`; each entry carries its own dot, the checked one is the current color, and `None` clears it:
+
+![The Color label submenu in the context menu](docs/assets/context-menu.png)
+
 ## Features
 
 - **Right-click to label** — right-click a project (or any conversation under it) → `Color label` → pick a color; each entry shows a matching color dot.
