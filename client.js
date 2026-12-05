@@ -655,6 +655,8 @@ window.__ModuleLoader__.load({
             style: {
               position: 'fixed',
               inset: 0,
+              // 宿主的 overlay 层是 pointer-events:none，这里必须自己接回事件，否则按钮点不动
+              pointerEvents: 'auto',
               zIndex: 2000,
               display: 'flex',
               alignItems: 'center',
